@@ -57,7 +57,8 @@ elementFinder.elementLocation = function elementLocation(el) {
       break;
     }
     if (children[i].nodeType == document.ELEMENT_NODE) {
-      if (children[i].className.indexOf("togetherjs") != -1) {
+      // getAttribute: an SVG element's className is an SVGAnimatedString, with no indexOf
+      if ((children[i].getAttribute("class") || "").indexOf("togetherjs") != -1) {
         // Don't count our UI
         continue;
       }
@@ -168,7 +169,7 @@ elementFinder.findElement = function findElement(loc, container) {
     for (var i=0; i<children.length; i++) {
       var child = children[i];
       if (child.nodeType == document.ELEMENT_NODE) {
-        if (child.className.indexOf("togetherjs") != -1) {
+        if ((child.getAttribute("class") || "").indexOf("togetherjs") != -1) {
           continue;
         }
         count--;
