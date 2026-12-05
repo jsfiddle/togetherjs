@@ -47,6 +47,15 @@ describe("elementFinder", () => {
     expect(failures).toEqual([]);
   });
 
+  // An SVG element's className is an SVGAnimatedString, which has no indexOf
+  it("counts past SVG elements in both directions", () => {
+    document.body.innerHTML = '<div id="box"><svg class="icon"></svg><p>after</p></div>';
+    const after = document.querySelector("#box p");
+    const location = elementFinder.elementLocation($(after));
+
+    expect(elementFinder.findElement(location)).toBe(after);
+  });
+
   it("uses the id when an element has one", () => {
     expect(elementFinder.elementLocation($("#outer"))).toBe("#outer");
   });
