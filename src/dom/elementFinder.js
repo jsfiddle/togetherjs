@@ -21,6 +21,12 @@ elementFinder.ignoreElement = function ignoreElement(el) {
   return false;
 };
 
+// Our own UI is skipped when counting siblings. getAttribute rather than className: on an SVG
+// element className is an SVGAnimatedString, which has no indexOf.
+function isOwnUi(el) {
+  return (el.getAttribute("class") || "").indexOf("togetherjs") != -1;
+}
+
 elementFinder.elementLocation = function elementLocation(el) {
   assert(el !== null, "Got null element");
   if (el instanceof $) {
@@ -57,7 +63,7 @@ elementFinder.elementLocation = function elementLocation(el) {
       break;
     }
     if (children[i].nodeType == document.ELEMENT_NODE) {
-      if (children[i].className.indexOf("togetherjs") != -1) {
+      if (isOwnUi(children[i])) {
         // Don't count our UI
         continue;
       }
@@ -168,7 +174,7 @@ elementFinder.findElement = function findElement(loc, container) {
     for (var i=0; i<children.length; i++) {
       var child = children[i];
       if (child.nodeType == document.ELEMENT_NODE) {
-        if (child.className.indexOf("togetherjs") != -1) {
+        if (isOwnUi(child)) {
           continue;
         }
         count--;

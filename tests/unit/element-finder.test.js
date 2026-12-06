@@ -47,6 +47,15 @@ describe("elementFinder", () => {
     expect(failures).toEqual([]);
   });
 
+  it("locates an element among SVG siblings", () => {
+    document.body.innerHTML = `<div id="host"><svg><path d="M0 0"></path><path d="M1 1"></path></svg></div>`;
+    const second = document.querySelectorAll("path")[1];
+
+    const location = elementFinder.elementLocation($(second));
+
+    expect(elementFinder.findElement(location)).toBe(second);
+  });
+
   it("uses the id when an element has one", () => {
     expect(elementFinder.elementLocation($("#outer"))).toBe("#outer");
   });
