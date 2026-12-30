@@ -437,13 +437,24 @@
 /* Active state is the accent fill. Because the icons paint with
    currentColor, this is all it takes to recolour them -- the old PNGs were
    baked white, so the only way to change them was to ship another file. */
-#togetherjs-buttons .togetherjs-button.togetherjs-active {
+#togetherjs-buttons .togetherjs-button.togetherjs-active,
+#togetherjs-buttons .togetherjs-button.togetherjs-rtc-on {
   background: var(--tj-accent);
   color: var(--tj-accent-text);
 }
 
-#togetherjs-buttons .togetherjs-button.togetherjs-active:hover {
+#togetherjs-buttons .togetherjs-button.togetherjs-active:hover,
+#togetherjs-buttons .togetherjs-button.togetherjs-rtc-on:hover {
   background: var(--tj-accent-hover);
+}
+
+#togetherjs-buttons #togetherjs-rtc-hangup {
+  color: var(--tj-danger);
+  background: color-mix(in oklab, var(--tj-danger) 10%, var(--tj-surface));
+}
+
+#togetherjs-buttons #togetherjs-rtc-hangup:hover {
+  background: color-mix(in oklab, var(--tj-danger) 20%, var(--tj-surface));
 }
 
 #togetherjs-buttons hr,
@@ -1028,6 +1039,28 @@
    Video
    ====================================================================== */
 
+#togetherjs-rtc-info {
+  max-height: calc(100dvh - var(--tj-button-size) - 6 * var(--tj-space));
+  overflow-y: auto;
+}
+
+#togetherjs-rtc-device-error {
+  color: var(--tj-danger);
+}
+
+#togetherjs-rtc-info .togetherjs-inline-text {
+  display: flex;
+  align-items: center;
+  gap: var(--tj-space);
+  margin: 0 auto 0 0;
+}
+
+#togetherjs-rtc-info-dismiss {
+  width: auto;
+  padding: 0;
+  accent-color: var(--tj-accent);
+}
+
 #togetherjs-video-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
@@ -1092,6 +1125,10 @@
 
 .togetherjs .togetherjs-rtc-device-row {
   margin-bottom: var(--tj-space);
+}
+
+.togetherjs .togetherjs-rtc-device-row label {
+  margin-top: 0;
 }
 
 /* ======================================================================
@@ -1317,8 +1354,18 @@
 
   #togetherjs-dock #togetherjs-buttons {
     flex-direction: row;
-    justify-content: center;
+    justify-content: safe center;
     flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  #togetherjs-buttons .togetherjs-button {
+    flex: none;
+  }
+
+  #togetherjs-dock #togetherjs-dock-participants {
+    flex-direction: row;
   }
 
   /* There is nowhere to drag to, so hide the handle rather than offer it. */

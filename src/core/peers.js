@@ -510,7 +510,10 @@ function checkActivity() {
     if (p.idle == "active" && now - p.lastMessageDate > IDLE_TIME) {
       p.update({idle: "inactive"});
     }
-    if (p.status != "bye" && now - p.lastMessageDate > BYE_TIME) {
+    // Media travels directly between browsers. An otherwise quiet peer can
+    // still be on the call long after their last message through the hub.
+    if (p.status != "bye" && now - p.lastMessageDate > BYE_TIME &&
+        !need("webrtc").mesh.isConnectedTo(p.id)) {
       p.bye();
     }
   });

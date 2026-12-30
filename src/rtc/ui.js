@@ -14,8 +14,9 @@ import $ from "../dom/dom.js";
 import util from "../core/util.js";
 import session from "../core/session.js";
 import peers from "../core/peers.js";
+import { need } from "../core/registry.js";
 import windowing from "../ui/windowing.js";
-import ui from "../ui/ui.js";
+import ui, { uiString } from "../ui/ui.js";
 import storage from "../core/storage.js";
 import media, { mediaSupported, requiresSecureContext } from "./media.js";
 import mesh from "./mesh.js";
@@ -25,7 +26,11 @@ var rtcUi = util.Module("rtcUi");
 
 /** Audio sinks and video tiles, keyed by peer clientId. */
 var audioElements = new Map();
+var videoStreams = new Map();
 var videoTiles = new Map();
+// The permissions prompt can outlive hangup. Only the current button action
+// for each kind may update the controls when it completes.
+var pending = new Map();
 
 /* The button's states. The old markup split these into "outgoing" and
    "incoming", a distinction that only made sense when there was exactly one
@@ -37,6 +42,11 @@ function audioButton(state) {
   }
   ui.displayToggle(selector);
   var button = $("#togetherjs-audio-button");
+  var label = uiString(
+    state === "active" ? "mute" : state === "muted" ? "unmute" : "turn-on-microphone",
+  );
+  button.attr({ title: label, "aria-label": label });
+  button.toggleClass("togetherjs-rtc-on", state === "active");
   if (state === "incoming") {
     button.addClass("togetherjs-animated").addClass("togetherjs-color-alert");
   } else {
@@ -45,21 +55,33 @@ function audioButton(state) {
 }
 
 function videoButtonState(on) {
-  $("#togetherjs-video-button").toggleClass("togetherjs-rtc-on", !!on);
+  var label = uiString(on ? "turn-off-camera" : "turn-on-camera");
+  ui.displayToggle(on ? "#togetherjs-video-on" : "#togetherjs-video-off");
+  $("#togetherjs-video-button")
+    .attr({ title: label, "aria-label": label })
+    .toggleClass("togetherjs-rtc-on", on);
 }
 
 function refreshButtons() {
-  if (!mesh.isActive()) {
+  if (!ui.container) return;
+  if (!session.RTCSupported) {
+    audioButton("unavailable");
+  } else if (!mesh.isActive() || !media.hasAudio()) {
     audioButton("ready");
   } else if (media.isMuted()) {
     audioButton("muted");
-  } else if (media.hasAudio()) {
-    audioButton("active");
   } else {
-    audioButton("ready");
+    audioButton("active");
   }
+  $("#togetherjs-rtc-button").toggleClass("togetherjs-hidden", !mesh.isActive());
+  $("#togetherjs-rtc-hangup").toggleClass("togetherjs-hidden", !mesh.isActive() && !pending.size);
+  $("#togetherjs-rtc-mute-tip").toggleClass(
+    "togetherjs-hidden",
+    !media.hasAudio() || media.isMuted() || media.hasVideo(),
+  );
   videoButtonState(media.hasVideo());
   updateSelfPreview();
+  refreshVideoPanel();
 }
 
 /****************************************
@@ -91,21 +113,18 @@ function attach(el, stream) {
   }
 }
 
-function tileFor(peerId) {
-  var existing = videoTiles.get(peerId);
-  if (existing) {
-    return existing;
-  }
+function createTile(peerId) {
   var peer = peers.getPeer(peerId, null, true);
   var tile = $(
     '<div class="togetherjs-video-tile">' +
-      '<video autoplay playsinline></video>' +
+      "<video autoplay playsinline muted></video>" +
       '<div class="togetherjs-video-avatar"></div>' +
       '<div class="togetherjs-video-label"><span class="togetherjs-video-name"></span>' +
-      '<span class="togetherjs-video-muted" title="Muted">&#128263;</span></div>' +
+      '<span class="togetherjs-video-muted">&#128263;</span></div>' +
       "</div>",
   );
   tile.attr("data-togetherjs-peer", peerId);
+  tile.find(".togetherjs-video-muted").attr("title", uiString("muted"));
   tile.find(".togetherjs-video-name").text(peer ? peer.name || peer.defaultName : "");
   if (peer && peer.avatar) {
     tile.find(".togetherjs-video-avatar").css({ backgroundImage: "url(" + peer.avatar + ")" });
@@ -118,6 +137,29 @@ function tileFor(peerId) {
   return tile;
 }
 
+/* Both sides negotiate video even in an audio-only call. The stream and
+   advertised camera state can arrive in either order. replaceTrack() also
+   reuses that stream across camera toggles without firing another track event. */
+function renderPeerVideo(peerId) {
+  var stream = videoStreams.get(peerId);
+  var state = mesh.stateFor(peerId);
+  var tile = videoTiles.get(peerId);
+  if (stream && state && state.video) {
+    if (!tile) {
+      tile = createTile(peerId);
+      tile.addClass("togetherjs-video-live");
+    }
+    var video = tile.find("video")[0];
+    if (video.srcObject !== stream) attach(video, stream);
+    tile.find(".togetherjs-video-muted").toggleClass("togetherjs-hidden", state.audio);
+  } else if (tile) {
+    tile.find("video")[0].srcObject = null;
+    tile.remove();
+    videoTiles.delete(peerId);
+  }
+  refreshVideoPanel();
+}
+
 function removePeerMedia(peerId) {
   speaking.unwatch(peerId);
   var audio = audioElements.get(peerId);
@@ -126,17 +168,13 @@ function removePeerMedia(peerId) {
     $(audio).remove();
     audioElements.delete(peerId);
   }
-  var tile = videoTiles.get(peerId);
-  if (tile) {
-    tile.remove();
-    videoTiles.delete(peerId);
-  }
-  refreshVideoPanel();
+  videoStreams.delete(peerId);
+  renderPeerVideo(peerId);
 }
 
 function removeAllPeerMedia() {
   Array.from(audioElements.keys()).forEach(removePeerMedia);
-  Array.from(videoTiles.keys()).forEach(removePeerMedia);
+  Array.from(videoStreams.keys()).forEach(removePeerMedia);
 }
 
 /** The self-preview is the first tile, mirrored so it reads like a mirror. */
@@ -147,6 +185,7 @@ function updateSelfPreview() {
   }
   var video = tile.find("video")[0];
   var track = media.get("video");
+  tile.toggleClass("togetherjs-video-live", !!track);
   if (track) {
     if (!video.srcObject || video.srcObject.getVideoTracks()[0] !== track) {
       attach(video, new MediaStream([track]));
@@ -167,132 +206,139 @@ function refreshVideoPanel() {
  * Wiring
  */
 
-session.on("ui-ready", function () {
-  // Feature detection. navigator.mediaDevices is undefined on insecure
-  // origins, so an http:// page lands in "requires HTTPS" rather than
-  // appearing to work and then failing inside getUserMedia.
-  if (!session.RTCSupported) {
-    audioButton("unavailable");
-    $("#togetherjs-video-button").hide();
-    return;
+function updateAvailability() {
+  if (!ui.container) return;
+  var disabled = TogetherJS.config.get("disableWebRTC");
+  var video = !disabled && session.RTCSupported && TogetherJS.config.get("enableVideo");
+  if (disabled) {
+    mesh.stop();
+  } else if (!video) {
+    stopCamera();
   }
-  audioButton("ready");
+  $("#togetherjs-audio-button").toggleClass("togetherjs-hidden", disabled);
+  $("#togetherjs-video-button").toggleClass("togetherjs-hidden", !video);
+  $("#togetherjs-video").toggleClass("togetherjs-hidden", !video);
+  $("#togetherjs-rtc-video-device")
+    .closest(".togetherjs-rtc-device-row")
+    .toggleClass("togetherjs-hidden", !video);
+}
 
-  TogetherJS.config.track("enableVideo", function (enabled) {
-    if (enabled) {
-      $("#togetherjs-video-button").show();
-    } else {
-      $("#togetherjs-video-button").hide();
-    }
-  });
+// Register once for the lifetime of the module, including session restarts.
+TogetherJS.config.track("disableWebRTC", updateAvailability);
+TogetherJS.config.track("enableVideo", updateAvailability);
+
+session.on("ui-ready", function () {
+  var rtc = need("webrtc");
+  updateAvailability();
+  refreshButtons();
 
   $("#togetherjs-audio-button").click(function () {
-    if ($("#togetherjs-rtc-info").is(":visible")) {
-      windowing.hide();
-      return;
-    }
-    if (!mediaSupported()) {
+    if (!session.RTCSupported) {
       windowing.show(
         requiresSecureContext() ? "#togetherjs-rtc-needs-https" : "#togetherjs-rtc-not-supported",
       );
-      return;
+    } else if (mesh.isActive() && media.hasAudio()) {
+      rtc.toggleMute();
+    } else {
+      // A video-only call can acquire the microphone later.
+      start("audio");
     }
-    if (!mesh.isActive()) {
-      joinCall();
-      return;
-    }
-    // Already in the call: the button toggles mute.
-    media.toggleMute();
-    mesh.broadcastState();
-    refreshButtons();
   });
 
   $("#togetherjs-video-button").click(function () {
-    if (!mediaSupported()) {
-      windowing.show(
-        requiresSecureContext() ? "#togetherjs-rtc-needs-https" : "#togetherjs-rtc-not-supported",
-      );
-      return;
-    }
     if (media.hasVideo()) {
-      media.stopVideo();
-      refreshButtons();
-      return;
+      stopCamera();
+    } else {
+      start("video");
     }
-    media.startVideo().then(
-      function () {
-        if (!mesh.isActive()) {
-          return joinCall();
-        }
-        windowing.show("#togetherjs-video");
-        refreshButtons();
-      },
-      function (err) {
-        reportMediaError(err);
-      },
-    );
   });
 
-  $("#togetherjs-rtc-hangup").click(function () {
-    mesh.stop();
-    removeAllPeerMedia();
-    windowing.hide();
-    refreshButtons();
+  $("#togetherjs-rtc-button").click(function () {
+    windowing.toggle("#togetherjs-rtc-info");
+  });
+  $("#togetherjs-rtc-hangup").click(rtc.hangup);
+
+  var dismiss = $("#togetherjs-rtc-info-dismiss");
+  storage.settings.get("dontShowRtcInfo").then(function (value) {
+    dismiss.prop("checked", value);
+  });
+  dismiss.change(function () {
+    storage.settings.set("dontShowRtcInfo", this.checked);
   });
 
-  ui.container
-    .find("#togetherjs-rtc-info .togetherjs-dont-show-again")
-    .change(function () {
-      storage.settings.set("dontShowRtcInfo", this.checked);
+  // New tiles and device labels can change the panel height after it opens.
+  var panel = $("#togetherjs-rtc-info");
+  if (window.ResizeObserver) {
+    var observer = new ResizeObserver(function () {
+      if (panel.is(":visible")) session.emit("resize");
     });
-
-  populateDevicePickers();
+    observer.observe(panel[0]);
+    session.once("close", function () {
+      observer.disconnect();
+    });
+  }
 });
 
-function reportMediaError(err) {
-  console.warn("TogetherJS RTC: getUserMedia failed:", err);
-  if (err && (err.name === "NotAllowedError" || err.name === "SecurityError")) {
-    // The user declined, or the browser blocked it. Not an error state worth
-    // a red button — just leave the call unjoined.
-    audioButton("ready");
-    return;
-  }
-  audioButton("error");
-  $("#togetherjs-audio-error").attr("title", (err && err.message) || String(err));
+session.on("display-window hide-window", function () {
+  $("#togetherjs-rtc-button").attr("aria-expanded", $("#togetherjs-rtc-info").is(":visible"));
+});
+
+function stopCamera() {
+  pending.delete("video");
+  need("webrtc").stopVideo();
+  refreshButtons();
 }
 
-async function joinCall() {
-  try {
-    await media.startAudio();
-  } catch (err) {
-    reportMediaError(err);
-    return;
-  }
-  var dontShow = await storage.settings.get("dontShowRtcInfo");
-  if (!dontShow) {
+function showCallPanel() {
+  if (!$("#togetherjs-rtc-info").is(":visible") && !$("#togetherjs-rtc-full").is(":visible")) {
     windowing.show("#togetherjs-rtc-info");
   }
-  await mesh.start();
-  refreshButtons();
-  populateDevicePickers();
 }
 
-/* Device labels are empty until permission has been granted, so the pickers
-   are only worth filling in once the user is actually in the call. */
+async function start(kind) {
+  if (pending.has(kind)) return;
+  var rtc = need("webrtc");
+  var video = kind === "video";
+  var request = video ? rtc.startVideo() : rtc.startAudio();
+  pending.set(kind, request);
+  refreshButtons();
+  try {
+    var started = await request;
+    if (!started || pending.get(kind) !== request) return;
+    // Adding a device mid-call. Initial joins are handled by active-change.
+    if (video) showCallPanel();
+    populateDevicePickers();
+  } catch (err) {
+    if (pending.get(kind) !== request) return;
+    console.warn("TogetherJS RTC: could not start " + kind, err);
+    if (!mesh.isActive() && err.name !== "NotAllowedError" && err.name !== "SecurityError") {
+      audioButton("error");
+      $("#togetherjs-audio-error").attr("title", err.message || String(err));
+    }
+  } finally {
+    if (pending.get(kind) === request) {
+      pending.delete(kind);
+      $("#togetherjs-rtc-hangup").toggleClass(
+        "togetherjs-hidden",
+        !mesh.isActive() && !pending.size,
+      );
+    }
+  }
+}
+
 async function populateDevicePickers() {
-  if (!mediaSupported()) {
+  if (!mediaSupported() || !mesh.isActive()) return;
+  var devices;
+  try {
+    devices = await media.devices();
+  } catch (err) {
+    console.warn("TogetherJS RTC: could not list input devices", err);
     return;
   }
-  var devices = await media.devices();
-  [
-    { kind: "audio", selector: "#togetherjs-rtc-audio-device" },
-    { kind: "video", selector: "#togetherjs-rtc-video-device" },
-  ].forEach(function (entry) {
-    var select = $(entry.selector);
-    if (!select.length) {
-      return;
-    }
-    var list = devices[entry.kind];
+  if (!mesh.isActive()) return;
+  ["audio", "video"].forEach(function (kind) {
+    var select = $("#togetherjs-rtc-" + kind + "-device");
+    var list = devices[kind];
     if (!list.length || !list[0].label) {
       select.closest(".togetherjs-rtc-device-row").hide();
       return;
@@ -303,12 +349,21 @@ async function populateDevicePickers() {
       var option = document.createElement("option");
       option.value = device.deviceId;
       option.textContent = device.label;
+      option.selected = device.deviceId === media.deviceId(kind);
       select[0].appendChild(option);
     });
-    select.off("change").on("change", function () {
-      media.useDevice(entry.kind, select.val()).then(function () {
-        mesh.syncLocalTracks();
-      });
+    var previous = select.val();
+    select.off("change").on("change", async function () {
+      var value = select.val();
+      var error = $("#togetherjs-rtc-device-error").addClass("togetherjs-hidden");
+      try {
+        await media.useDevice(kind, value);
+        if (select.val() === value) previous = value;
+      } catch (err) {
+        select.val(previous);
+        error.removeClass("togetherjs-hidden");
+        console.warn("TogetherJS RTC: could not switch " + kind, err);
+      }
     });
   });
 }
@@ -322,23 +377,26 @@ mesh.on("track", function (event) {
     attach(audioElementFor(event.peerId), event.stream);
     speaking.watch(event.peerId, event.stream);
   } else {
-    var tile = tileFor(event.peerId);
-    attach(tile.find("video")[0], event.stream);
-    tile.addClass("togetherjs-video-live");
-    refreshVideoPanel();
+    videoStreams.set(event.peerId, event.stream);
+    renderPeerVideo(event.peerId);
   }
-  refreshButtons();
 });
 
 /* Relayed rather than emitted directly from speaking.js, so that module
    stays a plain measurement with no opinion about the rest of the client. */
 speaking.on("change", function (event) {
-  session.emit("peer-speaking", event);
+  // On session close the cursors and their templates are already gone when
+  // the last audio watcher stops. Do not recreate a cursor during teardown.
+  if (TogetherJS.running) session.emit("peer-speaking", event);
 });
 
 mesh.on("peer-state", function (event) {
   if (event.all && event.gone) {
+    pending.clear();
     removeAllPeerMedia();
+    if ($("#togetherjs-rtc-info").is(":visible")) windowing.hide("#togetherjs-rtc-info");
+    $("#togetherjs-rtc-device-error").addClass("togetherjs-hidden");
+    refreshButtons();
     return;
   }
   if (event.gone) {
@@ -350,26 +408,25 @@ mesh.on("peer-state", function (event) {
     audioButton("incoming");
     return;
   }
-  var tile = videoTiles.get(event.peerId);
-  if (tile) {
-    tile.find(".togetherjs-video-muted").toggleClass("togetherjs-hidden", event.audio !== false);
-    tile.toggleClass("togetherjs-video-live", !!event.video);
-  }
-  if (event.video === false) {
-    // Camera off: drop the tile rather than showing a black rectangle.
-    var existing = videoTiles.get(event.peerId);
-    if (existing) {
-      existing.remove();
-      videoTiles.delete(event.peerId);
-      refreshVideoPanel();
-    }
-  }
+  renderPeerVideo(event.peerId);
 });
 
 mesh.on("capacity", function () {
   windowing.show("#togetherjs-rtc-full");
 });
 
+mesh.on("active-change", function (active) {
+  refreshButtons();
+  if (!active) return;
+  // Joining can still be waiting for ICE servers. Show the preview now and
+  // never reopen a dismissed panel when negotiation eventually completes.
+  var cameraStarted = media.hasVideo() && pending.delete("video");
+  var micStarted = media.hasAudio() && pending.delete("audio");
+  if (cameraStarted || (micStarted && !$("#togetherjs-rtc-info-dismiss").prop("checked"))) {
+    showCallPanel();
+  }
+  populateDevicePickers();
+});
 media.on("change", refreshButtons);
 
 export default rtcUi;

@@ -275,7 +275,7 @@ function setupDockDragging(container) {
    #togetherjs-strings carries these as data attributes so they go through the
    same build-time translation as everything else; there is no gettext at
    runtime. */
-function uiString(name) {
+export function uiString(name) {
   var el = ui.container && ui.container.find("#togetherjs-strings");
   var value = el && el.length ? el.attr("data-" + name) : null;
   if (!value) {
@@ -415,19 +415,6 @@ ui.prepareUI = function () {
     button.html(icon("close"));
     $(this).append(button);
   });
-
-  TogetherJS.config.track("disableWebRTC", function (hide, previous) {
-    var buttons = "#togetherjs-audio-button, #togetherjs-video-button";
-    if (hide && ! previous) {
-      ui.container.find(buttons).hide();
-    } else if ((! hide) && previous) {
-      ui.container.find("#togetherjs-audio-button").show();
-      if (TogetherJS.config.get("enableVideo")) {
-        ui.container.find("#togetherjs-video-button").show();
-      }
-    }
-  });
-
 };
 
 // After prepareUI, this actually makes the interface live.  We have

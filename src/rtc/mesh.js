@@ -23,28 +23,25 @@ import { PeerConnection } from "./connection.js";
 import { mixinEvents } from "../core/events.js";
 
 var mesh = mixinEvents(util.Module("rtcMesh"));
-mesh._knownEvents = ["track", "peer-state", "connection-state", "capacity", "error"];
+mesh._knownEvents = [
+  "track",
+  "peer-state",
+  "connection-state",
+  "active-change",
+  "capacity",
+  "error",
+];
 
 var connections = new Map();
-/* connectTo() awaits the ICE configuration, so two callers can race for the
-   same peer — an rtc-join and an incoming offer arriving together, say. The
-   in-flight promises are shared so a peer only ever gets one connection.
-   Each attempt carries an epoch: disconnectFrom() bumps it, so a creation
-   that was already in flight when the peer was reset knows to throw its
-   connection away instead of overwriting the newer one. */
+/* A pending ICE request reserves one slot. Its promise also identifies the
+   attempt, so clearing it cancels the attempt even across a quick rejoin. */
 var connecting = new Map();
-var epochs = new Map();
 /* Candidates that arrive before the connection object exists.
    Creating a connection is asynchronous (it awaits the ICE configuration),
    and the candidates for an offer follow immediately behind it, so without
    this the first few are silently dropped and the handshake can stall. */
 var earlyCandidates = new Map();
 
-function bumpEpoch(peerId) {
-  var next = (epochs.get(peerId) || 0) + 1;
-  epochs.set(peerId, next);
-  return next;
-}
 /** Live audio/video/muted state reported by each peer, for the UI. */
 var peerState = new Map();
 var active = false;
@@ -71,7 +68,7 @@ async function iceConfiguration() {
 
 function capacityReached() {
   var max = TogetherJS.config.get("maxRtcPeers") || 6;
-  return connections.size >= max;
+  return connections.size + connecting.size >= max;
 }
 
 /* Exactly one side of each pair opens the connection.
@@ -97,7 +94,7 @@ function eligiblePeers() {
 }
 
 function connectTo(peerId) {
-  if (connections.has(peerId) || peerId === session.clientId) {
+  if (!active || connections.has(peerId) || peerId === session.clientId) {
     return Promise.resolve(connections.get(peerId) || null);
   }
   var inFlight = connecting.get(peerId);
@@ -113,32 +110,39 @@ function connectTo(peerId) {
     );
     return Promise.resolve(null);
   }
-  var epoch = epochs.get(peerId) || 0;
-  var promise = createConnection(peerId, epoch).finally(function () {
-    // Only clear our own entry: a reset may already have replaced it.
-    if (connecting.get(peerId) === promise) {
+  // Reserve the slot before invoking the host's asynchronous ICE hook.
+  var promise = Promise.resolve()
+    .then(async function () {
+      if (connecting.get(peerId) !== promise) {
+        return null;
+      }
+      var configuration = await iceConfiguration();
+      if (connecting.get(peerId) !== promise) {
+        return null;
+      }
+      // createConnection registers the connection before its first await.
       connecting.delete(peerId);
-    }
-  });
+      return createConnection(peerId, configuration);
+    })
+    .finally(function () {
+      if (connecting.get(peerId) === promise) {
+        connecting.delete(peerId);
+      }
+    });
   connecting.set(peerId, promise);
   return promise;
 }
 
-async function createConnection(peerId, epoch) {
-  var configuration = await iceConfiguration();
-  if ((epochs.get(peerId) || 0) !== epoch) {
-    // The peer was reset while we awaited the config; a newer attempt owns
-    // this slot now.
-    return connections.get(peerId) || null;
-  }
-
+async function createConnection(peerId, configuration) {
   var connection = PeerConnection({
     peerId: peerId,
     selfId: session.clientId,
     initiator: isInitiatorFor(peerId),
     configuration: configuration,
     send: function (msg) {
-      session.send(msg);
+      if (connections.get(peerId) === connection) {
+        session.send(msg);
+      }
     },
     onTrack: function (track, stream, fromId) {
       mesh.emit("track", { track: track, stream: stream, peerId: fromId });
@@ -152,10 +156,6 @@ async function createConnection(peerId, epoch) {
       }
     },
   });
-  if ((epochs.get(peerId) || 0) !== epoch) {
-    connection.close();
-    return connections.get(peerId) || null;
-  }
   connections.set(peerId, connection);
 
   var queued = earlyCandidates.get(peerId);
@@ -209,20 +209,26 @@ mesh.broadcastState = function () {
  * forever. The rtc-join broadcast tells peers already in the call to discard
  * any half-open connection to us and start again from a clean state. */
 mesh.start = async function () {
+  if (active) {
+    return;
+  }
   active = true;
   // Announce first: peers already in the call use this both to know we can
   // answer now, and to start the connection when they are the initiator.
   session.send({ type: "rtc-join" });
+  mesh.emit("active-change", true);
   var targets = eligiblePeers();
+  var pending = [];
   for (var i = 0; i < targets.length; i++) {
     var peerId = targets[i].id;
     resetIfUnanswered(peerId);
     if (isInitiatorFor(peerId)) {
-      await connectTo(peerId);
+      pending.push(connectTo(peerId));
     }
     // Otherwise they will offer us, prompted by the rtc-join above.
   }
   mesh.broadcastState();
+  await Promise.all(pending);
 };
 
 /* Drop a connection only if its offer was never answered.
@@ -244,38 +250,48 @@ function resetIfUnanswered(peerId) {
 }
 
 mesh.disconnectFrom = function (peerId) {
-  bumpEpoch(peerId);
-  connecting.delete(peerId);
+  var pending = connecting.delete(peerId);
   earlyCandidates.delete(peerId);
+  var hadState = peerState.delete(peerId);
   var connection = connections.get(peerId);
-  if (!connection) {
-    return;
+  if (connection) {
+    connection.close();
+    connections.delete(peerId);
   }
-  connection.close();
-  connections.delete(peerId);
-  peerState.delete(peerId);
-  mesh.emit("peer-state", { peerId: peerId, gone: true });
+  if (connection || pending || hadState) {
+    mesh.emit("peer-state", { peerId: peerId, gone: true });
+  }
 };
 
 /** Tear the whole mesh down and stop the local devices. */
 mesh.stop = function () {
+  var wasActive = active;
   active = false;
   connections.forEach(function (connection) {
     connection.close();
-  });
-  connections.forEach(function (connection, peerId) {
-    bumpEpoch(peerId);
   });
   connections.clear();
   connecting.clear();
   earlyCandidates.clear();
   peerState.clear();
   media.stopAll();
+  if (wasActive) {
+    // Closing TogetherJS already sent a session-wide bye.
+    if (TogetherJS.running) {
+      session.send({ type: "rtc-leave" });
+    }
+    mesh.emit("active-change", false);
+  }
   mesh.emit("peer-state", { all: true, gone: true });
 };
 
 mesh.isActive = function () {
   return active;
+};
+
+mesh.isConnectedTo = function (peerId) {
+  var connection = connections.get(peerId);
+  return !!connection && connection.connectionState === "connected";
 };
 
 mesh.peerIds = function () {
@@ -300,9 +316,14 @@ mesh._connectionFor = function (peerId) {
  * Signaling
  */
 
-/* Someone joined the call. If we are in it too, reset our connection to them
-   and negotiate afresh; both sides may now offer at once, which is exactly the
-   collision perfect negotiation exists to resolve. */
+/* Hanging up does not end the collaboration session. Release the answered
+   connection now so a returning peer gets a fresh offer immediately. */
+session.hub.on("rtc-leave", function (msg) {
+  if (msg.clientId !== session.clientId) {
+    mesh.disconnectFrom(msg.clientId);
+  }
+});
+
 session.hub.on("rtc-join", function (msg) {
   if (msg.clientId === session.clientId) {
     return;
@@ -371,13 +392,10 @@ session.hub.on("rtc-state", function (msg) {
   mesh.emit("peer-state", { peerId: msg.clientId, audio: !!msg.audio, video: !!msg.video });
 });
 
-/* A peer that reloads or navigates away tears down its side without us seeing
-   a state change, so treat a fresh hello as a reset for that peer. */
-/* A peer that reloads or navigates away tears down its side without us seeing
-   a state change, so a fresh hello resets that peer. They will send their own
-   rtc-join if they rejoin the call. */
+/* Reloading destroys the peer's connection. A hash change only updates the
+   URL in the same document and leaves the call running. */
 session.hub.on("hello", function (msg) {
-  if (msg.clientId === session.clientId) {
+  if (msg.clientId === session.clientId || msg.hashChange) {
     return;
   }
   mesh.disconnectFrom(msg.clientId);

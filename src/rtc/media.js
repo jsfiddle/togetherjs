@@ -15,11 +15,11 @@ import { mixinEvents } from "../core/events.js";
 var media = mixinEvents(util.Module("rtcMedia"));
 media._knownEvents = ["change", "error"];
 
-var audioTrack = null;
-var videoTrack = null;
+var inputs = {
+  audio: { track: null, preferred: null, pending: null },
+  video: { track: null, preferred: null, pending: null },
+};
 var audioMuted = false;
-var preferredAudioDevice = null;
-var preferredVideoDevice = null;
 
 /** True when the page can use getUserMedia at all. */
 export function mediaSupported() {
@@ -35,15 +35,21 @@ export function requiresSecureContext() {
 }
 
 media.get = function (kind) {
-  return kind === "audio" ? audioTrack : videoTrack;
+  return inputs[kind].track;
+};
+
+/** The active device, or the user's selection while capture is off. */
+media.deviceId = function (kind) {
+  var input = inputs[kind];
+  return input.track?.getSettings?.().deviceId || input.preferred;
 };
 
 media.hasAudio = function () {
-  return !!audioTrack;
+  return !!inputs.audio.track;
 };
 
 media.hasVideo = function () {
-  return !!videoTrack;
+  return !!inputs.video.track;
 };
 
 media.isMuted = function () {
@@ -53,48 +59,83 @@ media.isMuted = function () {
 /** The state peers need to render badges, broadcast on every change. */
 media.state = function () {
   return {
-    audio: !!audioTrack && !audioMuted,
-    video: !!videoTrack,
+    audio: media.hasAudio() && !audioMuted,
+    video: media.hasVideo(),
   };
 };
 
-media.startAudio = async function () {
-  if (audioTrack) {
-    return audioTrack;
+/* getUserMedia can outlive the call or a newer device selection. Share each
+   pending request across repeated clicks. Only the current request can
+   publish a track, and a superseded request must release its device. */
+function start(kind) {
+  var input = inputs[kind];
+  if (input.track) {
+    return Promise.resolve(input.track);
   }
-  var constraints = {
-    audio: preferredAudioDevice ? { deviceId: { exact: preferredAudioDevice } } : true,
-  };
-  var stream = await navigator.mediaDevices.getUserMedia(constraints);
-  audioTrack = stream.getAudioTracks()[0];
-  audioTrack.enabled = !audioMuted;
-  // The browser can stop a track on its own (device unplugged, permission
-  // revoked); reflect that rather than showing a live mic that isn't.
-  audioTrack.addEventListener("ended", function () {
-    audioTrack = null;
+  return input.pending ? input.pending.promise : requestDevice(kind, input.preferred);
+}
+
+function requestDevice(kind, deviceId) {
+  var input = inputs[kind];
+  if (input.pending && input.pending.deviceId === deviceId) {
+    return input.pending.promise;
+  }
+  var request = { deviceId: deviceId };
+  input.pending = request;
+  request.promise = acquire(kind, request);
+  return request.promise;
+}
+
+async function acquire(kind, request) {
+  var input = inputs[kind];
+  var constraints = kind === "audio" ? true : { width: { ideal: 320 }, height: { ideal: 240 } };
+  if (request.deviceId) {
+    constraints = { deviceId: { exact: request.deviceId } };
+  }
+  var stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ [kind]: constraints });
+  } catch (error) {
+    if (input.pending !== request) {
+      return null;
+    }
+    input.pending = null;
+    throw error;
+  }
+  var track = kind === "audio" ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
+  if (input.pending !== request) {
+    track.stop();
+    return null;
+  }
+  input.pending = null;
+  if (kind === "audio") {
+    track.enabled = !audioMuted;
+  }
+  // Commit the switch only after capture succeeds. A delayed "ended" from
+  // the previous track must not clear the replacement.
+  var previous = input.track;
+  input.track = track;
+  input.preferred = request.deviceId;
+  track.addEventListener("ended", function () {
+    if (input.track !== track) {
+      return;
+    }
+    input.track = null;
     media.emit("change");
   });
+  if (previous) {
+    previous.stop();
+  }
   media.emit("change");
-  return audioTrack;
+  return track;
+}
+
+media.startAudio = function () {
+  return start("audio");
 };
 
-media.startVideo = async function () {
-  if (videoTrack) {
-    return videoTrack;
-  }
-  var constraints = {
-    video: preferredVideoDevice
-      ? { deviceId: { exact: preferredVideoDevice } }
-      : { width: { ideal: 320 }, height: { ideal: 240 } },
-  };
-  var stream = await navigator.mediaDevices.getUserMedia(constraints);
-  videoTrack = stream.getVideoTracks()[0];
-  videoTrack.addEventListener("ended", function () {
-    videoTrack = null;
-    media.emit("change");
-  });
-  media.emit("change");
-  return videoTrack;
+media.startVideo = function () {
+  return start("video");
 };
 
 /* Muting flips the track's enabled flag rather than removing it: instant, no
@@ -103,8 +144,8 @@ media.startVideo = async function () {
    broadcast that accompanies this. */
 media.setMuted = function (muted) {
   audioMuted = !!muted;
-  if (audioTrack) {
-    audioTrack.enabled = !audioMuted;
+  if (inputs.audio.track) {
+    inputs.audio.track.enabled = !audioMuted;
   }
   media.emit("change");
   return audioMuted;
@@ -117,20 +158,22 @@ media.toggleMute = function () {
 /* Stopping the camera track rather than merely disabling it is deliberate:
    `enabled = false` leaves the hardware capture light on, which users
    reasonably read as still being watched. */
-media.stopVideo = function () {
-  if (videoTrack) {
-    videoTrack.stop();
-    videoTrack = null;
+function stop(input) {
+  input.pending = null;
+  var track = input.track;
+  if (track) {
+    input.track = null;
+    track.stop();
     media.emit("change");
   }
+}
+
+media.stopVideo = function () {
+  stop(inputs.video);
 };
 
 media.stopAudio = function () {
-  if (audioTrack) {
-    audioTrack.stop();
-    audioTrack = null;
-    media.emit("change");
-  }
+  stop(inputs.audio);
 };
 
 media.stopAll = function () {
@@ -160,22 +203,17 @@ media.devices = async function () {
 /** Switch input device. Returns the new track so callers can replaceTrack it
     onto every peer connection. */
 media.useDevice = async function (kind, deviceId) {
-  if (kind === "audio") {
-    preferredAudioDevice = deviceId;
-    if (audioTrack) {
-      audioTrack.stop();
-      audioTrack = null;
-      return media.startAudio();
-    }
+  var input = inputs[kind];
+  if (!input.track && !input.pending) {
+    input.preferred = deviceId;
     return null;
   }
-  preferredVideoDevice = deviceId;
-  if (videoTrack) {
-    videoTrack.stop();
-    videoTrack = null;
-    return media.startVideo();
+  if (input.track && media.deviceId(kind) === deviceId) {
+    input.pending = null;
+    input.preferred = deviceId;
+    return input.track;
   }
-  return null;
+  return requestDevice(kind, deviceId);
 };
 
 export default media;
