@@ -129,7 +129,7 @@ The other way to set a variable *after* TogetherJS is loaded is `TogetherJS.conf
     When true (default false), TogetherJS treats the entire URL, including the hash, as the identifier of the page; i.e., if you one person is on `http://example.com/#view1` and another person is at `http://example.com/#view2` then these two people are considered to be at completely different URLs.  You'd want to use this in single-page apps where being at the same base URL doesn't mean the two people are looking at the same thing.
 
 `TogetherJSConfig_disableWebRTC`:
-    Disables/removes the microphone and camera buttons.
+    Disables calling and hides the call controls, even when `TogetherJSConfig_enableVideo` is true. Turning this on during a call releases the microphone and camera.
 
 `TogetherJSConfig_enableVideo`:
     When true (default false), a camera button appears next to the microphone button and participants can share video.  It is off by default because camera access is a bigger ask than the microphone, and because an existing embed should not sprout a camera button when it upgrades.
@@ -182,7 +182,9 @@ TogetherJS sessions are connected to the domain you start them on (specifically 
 
 Live audio and video chat are based on [WebRTC](https://webrtc.org/), which every current browser supports.
 
-Click the microphone button to join the call, and click it again to mute yourself.  If you set `TogetherJSConfig_enableVideo`, a camera button appears alongside it; peers who turn their camera on show up as tiles in a video panel.  Audio plays whether or not that panel is open.  "Leave call" in the microphone popup hangs up and releases the microphone and camera.
+Click the microphone to join the call. Click it again to mute or unmute yourself. With `TogetherJSConfig_enableVideo` enabled, you can also join by clicking the camera. If you allow camera access and decline microphone access, you join with video only. You can turn on the microphone later.
+
+Use **Call controls** (the gear in the dock) to see video or switch input devices. Closing the panel keeps the call running. Click the camera to stop sharing video, or click **Leave call** (the red handset) to release both devices. Leaving a call keeps the TogetherJS session open.
 
 ### It needs a secure page
 

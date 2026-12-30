@@ -22,6 +22,7 @@
        data-mute="{{ gettext('Mute yourself') }}"
        data-turn-on-camera="{{ gettext('Turn on camera') }}"
        data-turn-off-camera="{{ gettext('Turn off camera') }}"
+       data-muted="{{ gettext('Muted') }}"
        data-show-details="{{ gettext('Show details about this person') }}"
        data-color-named="{{ gettext('Color') }}"
        data-you="{{ gettext('You') }}"></div>
@@ -67,10 +68,19 @@
         <span id="togetherjs-audio-muted" class="togetherjs-audio-set" data-toggles=".togetherjs-audio-set" data-togetherjs-icon="microphone-muted" style="display: none"></span>
         <span id="togetherjs-audio-error" class="togetherjs-audio-set" data-toggles=".togetherjs-audio-set" data-togetherjs-icon="microphone-muted" style="display: none"></span>
       </button>
-      <button type="button" id="togetherjs-video-button" class="togetherjs-button"
-              aria-label="{{ gettext('Turn on camera') }}" title="{{ gettext('Turn on camera') }}" style="display: none">
+      <button type="button" id="togetherjs-video-button" class="togetherjs-button togetherjs-hidden"
+              aria-label="{{ gettext('Turn on camera') }}" title="{{ gettext('Turn on camera') }}">
         <span id="togetherjs-video-off" class="togetherjs-video-set" data-toggles=".togetherjs-video-set" data-togetherjs-icon="camera-off"></span>
         <span id="togetherjs-video-on" class="togetherjs-video-set" data-toggles=".togetherjs-video-set" data-togetherjs-icon="camera" style="display: none"></span>
+      </button>
+      <button type="button" id="togetherjs-rtc-button" class="togetherjs-button togetherjs-hidden"
+              aria-controls="togetherjs-rtc-info" aria-expanded="false"
+              aria-label="{{ gettext('Call controls') }}" title="{{ gettext('Call controls') }}">
+        <span data-togetherjs-icon="gear"></span>
+      </button>
+      <button type="button" id="togetherjs-rtc-hangup" class="togetherjs-button togetherjs-hidden"
+              aria-label="{{ gettext('Leave call') }}" title="{{ gettext('Leave call') }}">
+        <span data-togetherjs-icon="hangup"></span>
       </button>
       <button type="button" id="togetherjs-chat-button" class="togetherjs-button"
               aria-label="{{ gettext('Chat') }}" title="{{ gettext('Chat') }}">
@@ -236,14 +246,23 @@
     </section>
   </div>
 
-  <!-- this is a kind of warning popped up when you (successfully) start RTC: -->
+  <!-- Device controls and video share one panel. Audio playback continues
+       and the dock keeps its leave button when the panel is dismissed. -->
   <div id="togetherjs-rtc-info" class="togetherjs-window" role="dialog"
        aria-labelledby="togetherjs-rtc-info-title"
-       data-bind-to="#togetherjs-audio-button" style="display: none">
-    <header id="togetherjs-rtc-info-title">{{ gettext('Audio Chat') }}</header>
+       data-bind-to="#togetherjs-rtc-button" style="display: none">
+    <header id="togetherjs-rtc-info-title">{{ gettext('Call controls') }}</header>
+    <section id="togetherjs-video">
+      <div id="togetherjs-video-tiles">
+        <div id="togetherjs-video-self" class="togetherjs-video-tile" style="display: none">
+          <video autoplay playsinline muted></video>
+          <div class="togetherjs-video-label"><span class="togetherjs-video-name">{{ gettext('You') }}</span></div>
+        </div>
+      </div>
+      <p id="togetherjs-video-empty">{{ gettext('No one has their camera on yet.') }}</p>
+    </section>
     <section>
-      <p>{{ gettext('Activate your <strong>browser microphone</strong> near your URL bar above.') }}</p>
-      <p>{{ gettext('Click the microphone button again to mute yourself.') }}</p>
+      <p id="togetherjs-rtc-mute-tip">{{ gettext('Click the microphone button again to mute yourself.') }}</p>
       <div class="togetherjs-rtc-device-row" style="display: none">
         <label for="togetherjs-rtc-audio-device">{{ gettext('Microphone') }}</label>
         <select id="togetherjs-rtc-audio-device"></select>
@@ -252,33 +271,15 @@
         <label for="togetherjs-rtc-video-device">{{ gettext('Camera') }}</label>
         <select id="togetherjs-rtc-video-device"></select>
       </div>
+      <p id="togetherjs-rtc-device-error" class="togetherjs-hidden" role="alert">{{ gettext('Could not switch devices. Try another input.') }}</p>
     </section>
 
     <section class="togetherjs-buttons">
       <label for="togetherjs-rtc-info-dismiss" class="togetherjs-inline-text">
         <input class="togetherjs-dont-show-again" id="togetherjs-rtc-info-dismiss" type="checkbox">
-        {{ gettext('Don\'t show again.') }}
+        {{ gettext('Skip on audio calls') }}
       </label>
-      <button id="togetherjs-rtc-hangup" class="togetherjs-default" type="button">{{ gettext('Leave call') }}</button>
       <button class="togetherjs-default togetherjs-dismiss" type="button">{{ gettext('Close') }}</button>
-    </section>
-  </div>
-
-  <!-- Video tiles. Audio deliberately lives outside this panel, in one hidden
-       <audio> element per peer, so closing it does not mute the call. -->
-  <div id="togetherjs-video" class="togetherjs-window" role="dialog"
-       aria-labelledby="togetherjs-video-title"
-       data-bind-to="#togetherjs-video-button" style="display: none">
-    <header id="togetherjs-video-title">{{ gettext('Video') }}</header>
-    <section>
-      <div id="togetherjs-video-tiles">
-        <div id="togetherjs-video-self" class="togetherjs-video-tile" style="display: none">
-          <video autoplay playsinline muted></video>
-          <div class="togetherjs-video-avatar"><span data-togetherjs-icon="person"></span></div>
-          <div class="togetherjs-video-label"><span class="togetherjs-video-name">{{ gettext('You') }}</span></div>
-        </div>
-      </div>
-      <p id="togetherjs-video-empty">{{ gettext('No one has their camera on yet.') }}</p>
     </section>
   </div>
 

@@ -16,6 +16,7 @@
  *   ui.js          the dock buttons and video tiles
  */
 
+import TogetherJS from "../core/togetherjs.js";
 import util from "../core/util.js";
 import session from "../core/session.js";
 import { provide } from "../core/registry.js";
@@ -33,39 +34,52 @@ var webrtc = util.Module("webrtc");
 session.RTCSupported = !!window.RTCPeerConnection && mediaSupported();
 
 session.on("prepare-hello", function (msg) {
-  msg.rtcSupported = session.RTCSupported;
+  msg.rtcSupported = session.RTCSupported && !TogetherJS.config.get("disableWebRTC");
 });
 
 webrtc.media = media;
 webrtc.mesh = mesh;
 
-/** Join the call with audio. Exposed for the host page and for tests. */
+function canJoin() {
+  return TogetherJS.running && session.RTCSupported && !TogetherJS.config.get("disableWebRTC");
+}
+
+/* The dock and the host page use the same join path. A permission prompt
+   may finish after hangup, or even during another call. Only the owner of
+   the current track can start the mesh or open the call panel. */
 webrtc.startAudio = async function () {
-  await media.startAudio();
+  if (!canJoin()) return false;
+  var audio = await media.startAudio();
+  if (!audio || media.get("audio") !== audio) return false;
   await mesh.start();
+  return mesh.isActive() && media.get("audio") === audio;
 };
 
 /** Turn the camera on, joining the call if not already in it. */
 webrtc.startVideo = async function () {
-  await media.startVideo();
+  if (!canJoin() || !TogetherJS.config.get("enableVideo")) return false;
+  var video = await media.startVideo();
+  if (!video || media.get("video") !== video) return false;
   if (!mesh.isActive()) {
-    await media.startAudio().catch(function () {
-      // Video without audio is fine; the mesh still needs starting.
-    });
+    // A declined or unavailable microphone still permits a video-only call.
+    var audio = await media.startAudio().catch(() => null);
+    if (media.get("video") !== video) {
+      if (!mesh.isActive() && audio && media.get("audio") === audio) media.stopAudio();
+      return false;
+    }
     await mesh.start();
-  } else {
-    await mesh.syncLocalTracks();
   }
+  return mesh.isActive() && media.get("video") === video;
 };
 
 webrtc.stopVideo = function () {
+  // A camera-first join can still be waiting for the microphone.
+  if (!mesh.isActive() && media.hasVideo()) media.stopAudio();
   media.stopVideo();
 };
 
 webrtc.toggleMute = function () {
-  var muted = media.toggleMute();
-  mesh.broadcastState();
-  return muted;
+  return media.toggleMute();
 };
 
 webrtc.hangup = function () {

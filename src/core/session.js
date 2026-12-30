@@ -187,7 +187,7 @@ session.hub.on("hello hello-back", function (msg) {
   if (msg.type == "hello") {
     sendHello(true);
   }
-  if (session.isClient && (! msg.isClient) &&
+  if (! msg.hashChange && session.isClient && (! msg.isClient) &&
       session.firstRun && session.timeHelloSent &&
       Date.now() - session.timeHelloSent < HELLO_BACK_CUTOFF) {
     processFirstHello(msg);
@@ -211,10 +211,15 @@ function processFirstHello(msg) {
 
 session.timeHelloSent = null;
 
-function sendHello(helloBack) {
+function sendHello(helloBack, options) {
   var msg = session.makeHelloMessage(helloBack);
+  if (options && options.hashChange) {
+    msg.hashChange = true;
+  }
   if (! helloBack) {
-    session.timeHelloSent = Date.now();
+    // A reply to a hash update must not redirect an existing participant
+    // back to the creator's URL and potentially reload the page.
+    session.timeHelloSent = msg.hashChange ? null : Date.now();
     peers.Self.url = msg.url;
   }
   session.send(msg);
@@ -474,9 +479,8 @@ session.on("close", function () {
 });
 
 function hashchangeEvent() {
-  // needed because when message arives from peer this variable will be checked to
-  // decide weather to show actions or not
-  sendHello(false);
+  // The URL changed, but the same document and its RTC connections are live.
+  sendHello(false, {hashChange: true});
 }
 
 function resizeEvent() {
